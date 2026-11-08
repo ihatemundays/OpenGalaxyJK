@@ -20,6 +20,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include <SDL.h>
+#include <SDL_opengl.h>
 #include <SDL_syswm.h>
 #include "qcommon/qcommon.h"
 #include "rd-common/tr_types.h"
@@ -132,6 +133,195 @@ static void R_ModeList_f( void )
 
 /*
 ===============
+Borderless presentation
+
+A borderless window always covers the display, but the renderers keep drawing
+at glConfig's resolution, into the lower left of the backbuffer. When the two
+differ, each frame is copied out of the backbuffer just before the swap and put
+back scaled to fit, with bars filling whatever it doesn't cover. Doing this here
+rather than in a renderer means every renderer gets it, and glConfig, which the
+ui and cgame depend on, doesn't change.
+
+Blits are used because rend2's core profile context has no fixed function
+pipeline, and clears don't need any shaders or texture state to be restored.
+===============
+*/
+static const int BORDER_TILE_SIZE = 64;
+
+static struct
+{
+	bool	active;
+	int		renderWidth, renderHeight;
+	int		windowWidth, windowHeight;
+	int		imageX, imageY, imageWidth, imageHeight;
+	GLuint	framebuffer;
+
+	decltype( &glClear )		Clear;
+	decltype( &glClearColor )	ClearColor;
+	decltype( &glColorMask )	ColorMask;
+	decltype( &glDisable )		Disable;
+	decltype( &glEnable )		Enable;
+	decltype( &glGetBooleanv )	GetBooleanv;
+	decltype( &glGetFloatv )	GetFloatv;
+	decltype( &glGetIntegerv )	GetIntegerv;
+	decltype( &glIsEnabled )	IsEnabled;
+	decltype( &glScissor )		Scissor;
+
+	PFNGLBINDFRAMEBUFFERPROC			BindFramebuffer;
+	PFNGLBINDRENDERBUFFERPROC			BindRenderbuffer;
+	PFNGLBLITFRAMEBUFFERPROC			BlitFramebuffer;
+	PFNGLCHECKFRAMEBUFFERSTATUSPROC		CheckFramebufferStatus;
+	PFNGLFRAMEBUFFERRENDERBUFFERPROC	FramebufferRenderbuffer;
+	PFNGLGENFRAMEBUFFERSPROC			GenFramebuffers;
+	PFNGLGENRENDERBUFFERSPROC			GenRenderbuffers;
+	PFNGLRENDERBUFFERSTORAGEPROC		RenderbufferStorage;
+} scaler;
+
+static bool Scaler_LoadProcs( void )
+{
+#define LOAD_PROC( name ) \
+	if ( ( scaler.name = (decltype( scaler.name ))SDL_GL_GetProcAddress( "gl" #name ) ) == NULL ) \
+		return false;
+
+	LOAD_PROC( Clear );
+	LOAD_PROC( ClearColor );
+	LOAD_PROC( ColorMask );
+	LOAD_PROC( Disable );
+	LOAD_PROC( Enable );
+	LOAD_PROC( GetBooleanv );
+	LOAD_PROC( GetFloatv );
+	LOAD_PROC( GetIntegerv );
+	LOAD_PROC( IsEnabled );
+	LOAD_PROC( Scissor );
+	LOAD_PROC( BindFramebuffer );
+	LOAD_PROC( BindRenderbuffer );
+	LOAD_PROC( BlitFramebuffer );
+	LOAD_PROC( CheckFramebufferStatus );
+	LOAD_PROC( FramebufferRenderbuffer );
+	LOAD_PROC( GenFramebuffers );
+	LOAD_PROC( GenRenderbuffers );
+	LOAD_PROC( RenderbufferStorage );
+
+#undef LOAD_PROC
+	return true;
+}
+
+// Needs the window's context to be current
+static bool Scaler_Init( int renderWidth, int renderHeight )
+{
+	GLuint renderbuffer;
+	bool complete;
+
+	if ( !Scaler_LoadProcs() )
+		return false;
+
+	SDL_GL_GetDrawableSize( screen, &scaler.windowWidth, &scaler.windowHeight );
+
+	scaler.renderWidth = renderWidth;
+	scaler.renderHeight = renderHeight;
+
+	// Fit to the window, keeping the game's aspect ratio
+	scaler.imageWidth = scaler.windowWidth;
+	scaler.imageHeight = renderHeight * scaler.windowWidth / renderWidth;
+	if ( scaler.imageHeight > scaler.windowHeight )
+	{
+		scaler.imageWidth = renderWidth * scaler.windowHeight / renderHeight;
+		scaler.imageHeight = scaler.windowHeight;
+	}
+	scaler.imageX = ( scaler.windowWidth - scaler.imageWidth ) / 2;
+	scaler.imageY = ( scaler.windowHeight - scaler.imageHeight ) / 2;
+
+	scaler.GenRenderbuffers( 1, &renderbuffer );
+	scaler.BindRenderbuffer( GL_RENDERBUFFER, renderbuffer );
+	scaler.RenderbufferStorage( GL_RENDERBUFFER, GL_RGBA8, renderWidth, renderHeight );
+	scaler.BindRenderbuffer( GL_RENDERBUFFER, 0 );
+
+	scaler.GenFramebuffers( 1, &scaler.framebuffer );
+	scaler.BindFramebuffer( GL_FRAMEBUFFER, scaler.framebuffer );
+	scaler.FramebufferRenderbuffer( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer );
+	complete = scaler.CheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+	scaler.BindFramebuffer( GL_FRAMEBUFFER, 0 );
+
+	scaler.active = complete;
+	return complete;
+}
+
+// Placeholder for proper border art. Only the tiles the image won't cover are drawn.
+static void Scaler_DrawBorder( void )
+{
+	scaler.ClearColor( 0.10f, 0.10f, 0.12f, 1.0f );
+	scaler.Clear( GL_COLOR_BUFFER_BIT );
+
+	scaler.Enable( GL_SCISSOR_TEST );
+	scaler.ClearColor( 0.20f, 0.20f, 0.24f, 1.0f );
+
+	for ( int row = 0; row * BORDER_TILE_SIZE < scaler.windowHeight; row++ )
+	{
+		for ( int column = row & 1; column * BORDER_TILE_SIZE < scaler.windowWidth; column += 2 )
+		{
+			const int x = column * BORDER_TILE_SIZE;
+			const int y = row * BORDER_TILE_SIZE;
+
+			if ( x >= scaler.imageX && x + BORDER_TILE_SIZE <= scaler.imageX + scaler.imageWidth
+				&& y >= scaler.imageY && y + BORDER_TILE_SIZE <= scaler.imageY + scaler.imageHeight )
+			{
+				continue;
+			}
+
+			scaler.Scissor( x, y, BORDER_TILE_SIZE, BORDER_TILE_SIZE );
+			scaler.Clear( GL_COLOR_BUFFER_BIT );
+		}
+	}
+
+	scaler.Disable( GL_SCISSOR_TEST );
+}
+
+// Leaves the state it found, as the renderers track theirs themselves
+static void Scaler_Composite( void )
+{
+	GLint readFramebuffer, drawFramebuffer, scissorBox[4];
+	GLfloat clearColor[4];
+	GLboolean colorMask[4];
+	const GLboolean scissorTest = scaler.IsEnabled( GL_SCISSOR_TEST );
+
+	scaler.GetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+	scaler.GetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+	scaler.GetIntegerv( GL_SCISSOR_BOX, scissorBox );
+	scaler.GetFloatv( GL_COLOR_CLEAR_VALUE, clearColor );
+	scaler.GetBooleanv( GL_COLOR_WRITEMASK, colorMask );
+
+	scaler.Disable( GL_SCISSOR_TEST );
+	scaler.ColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+
+	// Blits can't overlap within one framebuffer, so this needs the extra copy
+	scaler.BindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
+	scaler.BindFramebuffer( GL_DRAW_FRAMEBUFFER, scaler.framebuffer );
+	scaler.BlitFramebuffer(
+		0, 0, scaler.renderWidth, scaler.renderHeight,
+		0, 0, scaler.renderWidth, scaler.renderHeight,
+		GL_COLOR_BUFFER_BIT, GL_NEAREST );
+
+	scaler.BindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
+	Scaler_DrawBorder();
+
+	scaler.BindFramebuffer( GL_READ_FRAMEBUFFER, scaler.framebuffer );
+	scaler.BlitFramebuffer(
+		0, 0, scaler.renderWidth, scaler.renderHeight,
+		scaler.imageX, scaler.imageY,
+		scaler.imageX + scaler.imageWidth, scaler.imageY + scaler.imageHeight,
+		GL_COLOR_BUFFER_BIT, GL_LINEAR );
+
+	scaler.BindFramebuffer( GL_READ_FRAMEBUFFER, readFramebuffer );
+	scaler.BindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFramebuffer );
+	scaler.ColorMask( colorMask[0], colorMask[1], colorMask[2], colorMask[3] );
+	scaler.ClearColor( clearColor[0], clearColor[1], clearColor[2], clearColor[3] );
+	scaler.Scissor( scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3] );
+	if ( scissorTest )
+		scaler.Enable( GL_SCISSOR_TEST );
+}
+
+/*
+===============
 GLimp_Minimize
 
 Minimize the game so that user is back at the desktop
@@ -146,6 +336,9 @@ void WIN_Present( window_t *window )
 {
 	if ( window->api == GRAPHICS_API_OPENGL )
 	{
+		if ( scaler.active )
+			Scaler_Composite();
+
 		SDL_GL_SwapWindow(screen);
 
 		if ( r_swapInterval->modified )
@@ -397,6 +590,29 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	}
 	Com_Printf( " %d %d\n", glConfig->vidWidth, glConfig->vidHeight);
 
+	// A borderless window covers the display, whatever resolution the game runs at
+	const bool expand = noborder && !fullscreen && windowDesc->api == GRAPHICS_API_OPENGL && desktopMode.h > 0;
+	int windowWidth = glConfig->vidWidth;
+	int windowHeight = glConfig->vidHeight;
+
+	if( expand )
+	{
+		// The frame is rendered into the backbuffer, so it has to fit inside it
+		if( glConfig->vidWidth > desktopMode.w || glConfig->vidHeight > desktopMode.h )
+		{
+			const float shrink = Q_min( (float)desktopMode.w / glConfig->vidWidth, (float)desktopMode.h / glConfig->vidHeight );
+
+			glConfig->vidWidth = Q_min( (int)( glConfig->vidWidth * shrink ), desktopMode.w );
+			glConfig->vidHeight = Q_min( (int)( glConfig->vidHeight * shrink ), desktopMode.h );
+			Com_Printf( "Resolution is larger than the display, using %d %d\n", glConfig->vidWidth, glConfig->vidHeight );
+		}
+
+		windowWidth = desktopMode.w;
+		windowHeight = desktopMode.h;
+	}
+
+	const bool scaled = expand && ( glConfig->vidWidth != windowWidth || glConfig->vidHeight != windowHeight );
+
 	// Center window
 	if( r_centerWindow->integer && !fullscreen )
 	{
@@ -405,6 +621,8 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	}
 
 	// Destroy existing state if it exists
+	scaler.active = false;
+
 	if( opengl_context != NULL )
 	{
 		SDL_GL_DeleteContext( opengl_context );
@@ -417,6 +635,12 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 		Com_DPrintf( "Existing window at %dx%d before being destroyed\n", x, y );
 		SDL_DestroyWindow( screen );
 		screen = NULL;
+	}
+
+	if( expand )
+	{
+		x = SDL_WINDOWPOS_CENTERED_DISPLAY( display );
+		y = SDL_WINDOWPOS_CENTERED_DISPLAY( display );
 	}
 
 	if( fullscreen )
@@ -447,6 +671,13 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 
 	stencilBits = r_stencilbits->integer;
 	samples = r_ext_multisample->integer;
+
+	// A multisampled backbuffer can't be the target of a scaled blit
+	if ( scaled && samples )
+	{
+		Com_Printf( "Multisampling is not available while scaling to a borderless window\n" );
+		samples = 0;
+	}
 
 	if ( windowDesc->api == GRAPHICS_API_OPENGL )
 	{
@@ -572,7 +803,7 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 			SDL_GL_SetAttribute( SDL_GL_ACCELERATED_VISUAL, !r_allowSoftwareGL->integer );
 
 			if( ( screen = SDL_CreateWindow( windowTitle, x, y,
-					glConfig->vidWidth, glConfig->vidHeight, flags ) ) == NULL )
+					windowWidth, windowHeight, flags ) ) == NULL )
 			{
 				Com_DPrintf( "SDL_CreateWindow failed: %s\n", SDL_GetError( ) );
 				continue;
@@ -628,6 +859,14 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 		if (opengl_context == NULL) {
 			SDL_FreeSurface(icon);
 			return RSERR_UNKNOWN;
+		}
+
+		if ( scaled && !Scaler_Init( glConfig->vidWidth, glConfig->vidHeight ) )
+		{
+			Com_Printf( S_COLOR_YELLOW "WARNING: Couldn't scale to the display, using a %dx%d borderless window\n",
+				glConfig->vidWidth, glConfig->vidHeight );
+			SDL_SetWindowSize( screen, glConfig->vidWidth, glConfig->vidHeight );
+			SDL_SetWindowPosition( screen, x, y );
 		}
 	}
 	else
@@ -813,6 +1052,8 @@ void WIN_Shutdown( void )
 	Cmd_RemoveCommand("minimize");
 
 	IN_Shutdown();
+
+	scaler.active = false;
 
 	if ( opengl_context ) {
 		SDL_GL_DeleteContext( opengl_context );

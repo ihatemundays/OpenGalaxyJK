@@ -1061,6 +1061,18 @@ static void Item_ApplyHacks( itemDef_t *item ) {
 	}
 #endif
 
+	// The menus only offer on and off, the third setting is handled by UI_UpdateVideoSetup
+	if ( item->type == ITEM_TYPE_MULTI && item->cvar && !Q_stricmp( item->cvar, "ui_r_fullscreen" ) ) {
+		multiDef_t *multiPtr = (multiDef_t *)item->typeData;
+
+		if ( multiPtr && !multiPtr->strDef && multiPtr->count < MAX_MULTI_CVARS )
+		{
+			multiPtr->cvarList[multiPtr->count] = String_Alloc("Borderless");
+			multiPtr->cvarValue[multiPtr->count] = 2;
+			multiPtr->count++;
+		}
+	}
+
 	if ( item->type == ITEM_TYPE_MULTI && item->window.name && !Q_stricmp( item->window.name, "sound_quality") ) {
 		multiDef_t *multiPtr = (multiDef_t *)item->typeData;
 		int i;

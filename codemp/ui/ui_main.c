@@ -4879,7 +4879,9 @@ you to discard your changes if you did something you didnt want
 void UI_UpdateVideoSetup ( void )
 {
 	trap->Cvar_Set ( "r_mode", UI_Cvar_VariableString ( "ui_r_mode" ) );
-	trap->Cvar_Set ( "r_fullscreen", UI_Cvar_VariableString ( "ui_r_fullscreen" ) );
+	// ui_r_fullscreen is the display mode: 0 windowed, 1 fullscreen, 2 borderless
+	trap->Cvar_Set ( "r_fullscreen", trap->Cvar_VariableValue ( "ui_r_fullscreen" ) == 1 ? "1" : "0" );
+	trap->Cvar_Set ( "r_noborder", trap->Cvar_VariableValue ( "ui_r_fullscreen" ) == 2 ? "1" : "0" );
 	trap->Cvar_Set ( "r_colorbits", UI_Cvar_VariableString ( "ui_r_colorbits" ) );
 	trap->Cvar_Set ( "r_lodbias", UI_Cvar_VariableString ( "ui_r_lodbias" ) );
 	trap->Cvar_Set ( "r_picmip", UI_Cvar_VariableString ( "ui_r_picmip" ) );
@@ -4931,7 +4933,7 @@ void UI_GetVideoSetup ( void )
 	// Copy over the real video cvars into their temporary counterparts
 	trap->Cvar_Set ( "ui_r_mode",						UI_Cvar_VariableString ( "r_mode" ) );
 	trap->Cvar_Set ( "ui_r_colorbits",				UI_Cvar_VariableString ( "r_colorbits" ) );
-	trap->Cvar_Set ( "ui_r_fullscreen",				UI_Cvar_VariableString ( "r_fullscreen" ) );
+	trap->Cvar_Set ( "ui_r_fullscreen",				trap->Cvar_VariableValue ( "r_fullscreen" ) ? "1" : ( trap->Cvar_VariableValue ( "r_noborder" ) ? "2" : "0" ) );
 	trap->Cvar_Set ( "ui_r_lodbias",					UI_Cvar_VariableString ( "r_lodbias" ) );
 	trap->Cvar_Set ( "ui_r_picmip",					UI_Cvar_VariableString ( "r_picmip" ) );
 	trap->Cvar_Set ( "ui_r_texturebits",				UI_Cvar_VariableString ( "r_texturebits" ) );

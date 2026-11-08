@@ -8489,6 +8489,17 @@ static void Item_ApplyHacks( itemDef_t *item ) {
 	}
 #endif
 
+	// The menus only offer on and off, the third setting is handled by UI_UpdateVideoSetup
+	if ( item->type == ITEM_TYPE_MULTI && item->cvar && !Q_stricmp( item->cvar, "ui_r_fullscreen" ) ) {
+		multiDef_t *multiPtr = item->typeData.multi;
+
+		if ( multiPtr && !multiPtr->strDef && multiPtr->count < MAX_MULTI_CVARS ) {
+			multiPtr->cvarList[multiPtr->count] = String_Alloc( "Borderless" );
+			multiPtr->cvarValue[multiPtr->count] = 2;
+			multiPtr->count++;
+		}
+	}
+
 	// Fix length of favorite address in createfavorite.menu
 	if ( item->type == ITEM_TYPE_EDITFIELD && item->cvar && !Q_stricmp( item->cvar, "ui_favoriteAddress" ) ) {
 		editFieldDef_t *editField = item->typeData.edit;

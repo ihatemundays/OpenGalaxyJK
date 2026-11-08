@@ -4213,7 +4213,9 @@ you to discard your changes if you did something you didnt want
 void UI_UpdateVideoSetup ( void )
 {
 	Cvar_Set ( "r_mode", Cvar_VariableString ( "ui_r_mode" ) );
-	Cvar_Set ( "r_fullscreen", Cvar_VariableString ( "ui_r_fullscreen" ) );
+	// ui_r_fullscreen is the display mode: 0 windowed, 1 fullscreen, 2 borderless
+	Cvar_Set ( "r_fullscreen", Cvar_VariableIntegerValue ( "ui_r_fullscreen" ) == 1 ? "1" : "0" );
+	Cvar_Set ( "r_noborder", Cvar_VariableIntegerValue ( "ui_r_fullscreen" ) == 2 ? "1" : "0" );
 	Cvar_Set ( "r_colorbits", Cvar_VariableString ( "ui_r_colorbits" ) );
 	Cvar_Set ( "r_lodbias", Cvar_VariableString ( "ui_r_lodbias" ) );
 	Cvar_Set ( "r_picmip", Cvar_VariableString ( "ui_r_picmip" ) );
@@ -4265,7 +4267,7 @@ void UI_GetVideoSetup ( void )
 	// Copy over the real video cvars into their temporary counterparts
 	Cvar_Set ( "ui_r_mode", Cvar_VariableString ( "r_mode" ) );
 	Cvar_Set ( "ui_r_colorbits", Cvar_VariableString ( "r_colorbits" ) );
-	Cvar_Set ( "ui_r_fullscreen", Cvar_VariableString ( "r_fullscreen" ) );
+	Cvar_Set ( "ui_r_fullscreen", Cvar_VariableIntegerValue ( "r_fullscreen" ) ? "1" : ( Cvar_VariableIntegerValue ( "r_noborder" ) ? "2" : "0" ) );
 	Cvar_Set ( "ui_r_lodbias", Cvar_VariableString ( "r_lodbias" ) );
 	Cvar_Set ( "ui_r_picmip", Cvar_VariableString ( "r_picmip" ) );
 	Cvar_Set ( "ui_r_texturebits", Cvar_VariableString ( "r_texturebits" ) );

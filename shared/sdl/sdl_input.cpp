@@ -494,7 +494,12 @@ static void IN_DeactivateMouse( void )
 
 		// Don't warp the mouse unless the cursor is within the window
 		if( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_MOUSE_FOCUS )
-			SDL_WarpMouseInWindow( SDL_window, cls.glconfig.vidWidth / 2, cls.glconfig.vidHeight / 2 );
+		{
+			int windowWidth, windowHeight;
+
+			SDL_GetWindowSize( SDL_window, &windowWidth, &windowHeight );
+			SDL_WarpMouseInWindow( SDL_window, windowWidth / 2, windowHeight / 2 );
+		}
 
 		mouseActive = qfalse;
 	}
